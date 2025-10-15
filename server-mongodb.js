@@ -12,10 +12,7 @@ const PORT = process.env.PORT || 3000;
 // MongoDB Connection
 const MONGODB_URI = 'mongodb+srv://kuntachinnaashrith_db_user:qwerty123@cluster0.fkyvzdc.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0';
 
-mongoose.connect(MONGODB_URI, {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-})
+mongoose.connect(MONGODB_URI)
 .then(() => {
     console.log('Connected to MongoDB Atlas');
 })
