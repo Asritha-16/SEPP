@@ -482,6 +482,11 @@ app.get('/api/mock-tests/:id', async (req, res) => {
     try {
         const { id } = req.params;
         
+        // Validate ObjectId format
+        if (!id || id === 'undefined' || !mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ error: 'Invalid test ID' });
+        }
+        
         const test = await MockTest.findById(id);
         if (!test || !test.is_active) {
             return res.status(404).json({ error: 'Mock test not found' });
@@ -633,6 +638,11 @@ app.get('/api/doubts', async (req, res) => {
 app.get('/api/doubts/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        
+        // Validate ObjectId format
+        if (!id || id === 'undefined' || !mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ error: 'Invalid doubt ID' });
+        }
         
         const doubt = await Doubt.findById(id);
         if (!doubt) {

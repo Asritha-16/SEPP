@@ -908,12 +908,20 @@ function closeTestModal() {
 }
 
 function startTest() {
-    if (!currentTest) return;
+    if (!currentTest || !currentTest.id) {
+        showToast('No test selected', 'error');
+        return;
+    }
     
     showLoading(true);
     
     fetch(`/api/mock-tests/${currentTest.id}`)
-    .then(response => response.json())
+    .then(response => {
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        return response.json();
+    })
     .then(testData => {
         currentTest = testData || {};
         const qs = Array.isArray(currentTest.questions) ? currentTest.questions : [];
@@ -931,7 +939,7 @@ function startTest() {
     })
     .catch(error => {
         console.error('Error loading test:', error);
-        showToast('Failed to load test', 'error');
+        showToast('Failed to load test: ' + error.message, 'error');
     })
     .finally(() => {
         showLoading(false);
@@ -1284,12 +1292,22 @@ function submitDoubt() {
 }
 
 function showDoubtModal(doubt) {
+    if (!doubt || !doubt.id) {
+        showToast('No doubt selected', 'error');
+        return;
+    }
+    
     currentDoubt = doubt;
     
     showLoading(true);
     
     fetch(`/api/doubts/${doubt.id}`)
-    .then(response => response.json())
+    .then(response => {
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        return response.json();
+    })
     .then(doubtData => {
         document.getElementById('doubtModalTitle').textContent = doubtData.title;
         
@@ -1306,8 +1324,8 @@ function showDoubtModal(doubt) {
                 <p>${doubtData.description}</p>
             </div>
             <div class="responses-section">
-                <h4>Responses (${doubtData.responses.length})</h4>
-                ${doubtData.responses.length === 0 ? 
+                <h4>Responses (${doubtData.responses ? doubtData.responses.length : 0})</h4>
+                ${!doubtData.responses || doubtData.responses.length === 0 ? 
                     '<p style="color: #718096; font-style: italic;">No responses yet. Be the first to help!</p>' :
                     doubtData.responses.map(response => `
                         <div class="response-item ${response.is_solution ? 'solution' : ''}">
@@ -1329,7 +1347,7 @@ function showDoubtModal(doubt) {
     })
     .catch(error => {
         console.error('Error loading doubt details:', error);
-        showToast('Failed to load question details', 'error');
+        showToast('Failed to load question details: ' + error.message, 'error');
     })
     .finally(() => {
         showLoading(false);
