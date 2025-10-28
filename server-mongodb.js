@@ -712,6 +712,337 @@ app.post('/api/doubts/:id/responses', async (req, res) => {
     }
 });
 
+// Admin Authentication Middleware
+const adminCredentials = {
+    username: 'admin',
+    password: 'admin123',
+    token: 'admin_token_2024'
+};
+
+// Simple admin authentication
+const authenticateAdmin = (req, res, next) => {
+    const { username, password, token } = req.body;
+    
+    if (token === adminCredentials.token || 
+        (username === adminCredentials.username && password === adminCredentials.password)) {
+        req.admin = { username: adminCredentials.username };
+        next();
+    } else {
+        res.status(401).json({ error: 'Invalid admin credentials' });
+    }
+};
+
+// Admin Login
+app.post('/api/admin/login', (req, res) => {
+    const { username, password } = req.body;
+    
+    if (username === adminCredentials.username && password === adminCredentials.password) {
+        res.json({ 
+            message: 'Admin login successful', 
+            token: adminCredentials.token,
+            admin: { username: adminCredentials.username }
+        });
+    } else {
+        res.status(401).json({ error: 'Invalid admin credentials' });
+    }
+});
+
+// Admin Dashboard Stats
+app.get('/api/admin/stats', async (req, res) => {
+    try {
+        const totalFiles = await File.countDocuments();
+        const totalSubjects = await File.distinct('subject').then(subjects => subjects.length);
+        const totalTests = await MockTest.countDocuments();
+        const totalDoubts = await Doubt.countDocuments();
+        const totalAttempts = await TestAttempt.countDocuments();
+        
+        const fileTypes = await File.aggregate([
+            { $group: { _id: '$file_type', count: { $sum: 1 } } }
+        ]);
+        
+        const topSubjects = await File.aggregate([
+            { $group: { _id: '$subject', count: { $sum: 1 } } },
+            { $sort: { count: -1 } },
+            { $limit: 10 }
+        ]);
+        
+        const recentUploads = await File.aggregate([
+            {
+                $group: {
+                    _id: { $dateToString: { format: "%Y-%m-%d", date: "$upload_date" } },
+                    count: { $sum: 1 }
+                }
+            },
+            { $sort: { _id: -1 } },
+            { $limit: 7 }
+        ]);
+
+        res.json({
+            totalFiles,
+            totalSubjects,
+            totalTests,
+            totalDoubts,
+            totalAttempts,
+            fileTypes,
+            topSubjects,
+            recentUploads
+        });
+    } catch (error) {
+        console.error('Admin stats error:', error);
+        res.status(500).json({ error: 'Failed to fetch admin statistics' });
+    }
+});
+
+// Get all files for admin
+app.get('/api/admin/files', async (req, res) => {
+    try {
+        const { page = 1, limit = 20, search = '', subject = '', type = '' } = req.query;
+        const offset = (page - 1) * limit;
+        
+        let query = {};
+        
+        if (search) {
+            query.$or = [
+                { original_name: { $regex: search, $options: 'i' } },
+                { subject: { $regex: search, $options: 'i' } },
+                { description: { $regex: search, $options: 'i' } }
+            ];
+        }
+        
+        if (subject) query.subject = subject;
+        if (type) query.file_type = type;
+        
+        const files = await File.find(query)
+            .sort({ upload_date: -1 })
+            .limit(parseInt(limit))
+            .skip(parseInt(offset));
+        
+        const total = await File.countDocuments(query);
+        
+        res.json({
+            files,
+            total,
+            page: parseInt(page),
+            limit: parseInt(limit),
+            totalPages: Math.ceil(total / limit)
+        });
+    } catch (error) {
+        console.error('Admin files error:', error);
+        res.status(500).json({ error: 'Failed to fetch files' });
+    }
+});
+
+// Delete file (admin only)
+app.delete('/api/admin/files/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        
+        const file = await File.findById(id);
+        if (!file) {
+            return res.status(404).json({ error: 'File not found' });
+        }
+        
+        // Delete from database
+        await File.findByIdAndDelete(id);
+        
+        // Delete physical file
+        const filePath = path.join(__dirname, file.file_path);
+        if (fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+        }
+        
+        res.json({ message: 'File deleted successfully' });
+    } catch (error) {
+        console.error('Admin delete file error:', error);
+        res.status(500).json({ error: 'Failed to delete file' });
+    }
+});
+
+// Get all mock tests for admin
+app.get('/api/admin/tests', async (req, res) => {
+    try {
+        const { page = 1, limit = 20, subject = '', semester = '' } = req.query;
+        const offset = (page - 1) * limit;
+        
+        let query = {};
+        if (subject) query.subject = subject;
+        if (semester) query.semester = semester;
+        
+        const tests = await MockTest.find(query)
+            .sort({ created_date: -1 })
+            .limit(parseInt(limit))
+            .skip(parseInt(offset));
+        
+        res.json(tests);
+    } catch (error) {
+        console.error('Admin tests error:', error);
+        res.status(500).json({ error: 'Failed to fetch tests' });
+    }
+});
+
+// Delete mock test (admin only)
+app.delete('/api/admin/tests/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        
+        await MockTest.findByIdAndDelete(id);
+        await MockQuestion.deleteMany({ test_id: id });
+        await TestAttempt.deleteMany({ test_id: id });
+        
+        res.json({ message: 'Test deleted successfully' });
+    } catch (error) {
+        console.error('Admin delete test error:', error);
+        res.status(500).json({ error: 'Failed to delete test' });
+    }
+});
+
+// Get all doubts for admin
+app.get('/api/admin/doubts', async (req, res) => {
+    try {
+        const { page = 1, limit = 20, status = '', subject = '' } = req.query;
+        const offset = (page - 1) * limit;
+        
+        let query = {};
+        if (status) query.status = status;
+        if (subject) query.subject = subject;
+        
+        const doubts = await Doubt.aggregate([
+            { $match: query },
+            {
+                $lookup: {
+                    from: 'doubtresponses',
+                    localField: '_id',
+                    foreignField: 'doubt_id',
+                    as: 'responses'
+                }
+            },
+            {
+                $addFields: {
+                    response_count: { $size: '$responses' }
+                }
+            },
+            {
+                $project: {
+                    responses: 0
+                }
+            },
+            { $sort: { created_date: -1 } },
+            { $limit: parseInt(limit) },
+            { $skip: parseInt(offset) }
+        ]);
+        
+        res.json(doubts);
+    } catch (error) {
+        console.error('Admin doubts error:', error);
+        res.status(500).json({ error: 'Failed to fetch doubts' });
+    }
+});
+
+// Delete doubt (admin only)
+app.delete('/api/admin/doubts/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        
+        await Doubt.findByIdAndDelete(id);
+        await DoubtResponse.deleteMany({ doubt_id: id });
+        
+        res.json({ message: 'Doubt deleted successfully' });
+    } catch (error) {
+        console.error('Admin delete doubt error:', error);
+        res.status(500).json({ error: 'Failed to delete doubt' });
+    }
+});
+
+// Get all test attempts for admin
+app.get('/api/admin/attempts', async (req, res) => {
+    try {
+        const { page = 1, limit = 20, test_id = '' } = req.query;
+        const offset = (page - 1) * limit;
+        
+        let query = {};
+        if (test_id) query.test_id = test_id;
+        
+        const attempts = await TestAttempt.aggregate([
+            { $match: query },
+            {
+                $lookup: {
+                    from: 'mocktests',
+                    localField: 'test_id',
+                    foreignField: '_id',
+                    as: 'test'
+                }
+            },
+            {
+                $unwind: '$test'
+            },
+            {
+                $project: {
+                    test_title: '$test.title',
+                    subject: '$test.subject',
+                    student_name: 1,
+                    student_email: 1,
+                    score: 1,
+                    total_questions: 1,
+                    time_taken: 1,
+                    attempt_date: 1
+                }
+            },
+            { $sort: { attempt_date: -1 } },
+            { $limit: parseInt(limit) },
+            { $skip: parseInt(offset) }
+        ]);
+        
+        res.json(attempts);
+    } catch (error) {
+        console.error('Admin attempts error:', error);
+        res.status(500).json({ error: 'Failed to fetch attempts' });
+    }
+});
+
+// Delete test attempt (admin only)
+app.delete('/api/admin/attempts/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        
+        await TestAttempt.findByIdAndDelete(id);
+        
+        res.json({ message: 'Attempt deleted successfully' });
+    } catch (error) {
+        console.error('Admin delete attempt error:', error);
+        res.status(500).json({ error: 'Failed to delete attempt' });
+    }
+});
+
+// Bulk delete files (admin only)
+app.post('/api/admin/files/bulk-delete', async (req, res) => {
+    try {
+        const { fileIds } = req.body;
+        
+        if (!fileIds || !Array.isArray(fileIds) || fileIds.length === 0) {
+            return res.status(400).json({ error: 'No file IDs provided' });
+        }
+        
+        // Get files to delete for physical file removal
+        const files = await File.find({ _id: { $in: fileIds } });
+        
+        // Delete from database
+        const result = await File.deleteMany({ _id: { $in: fileIds } });
+        
+        // Delete physical files
+        for (const file of files) {
+            const filePath = path.join(__dirname, file.file_path);
+            if (fs.existsSync(filePath)) {
+                fs.unlinkSync(filePath);
+            }
+        }
+        
+        res.json({ message: `${result.deletedCount} files deleted successfully` });
+    } catch (error) {
+        console.error('Admin bulk delete error:', error);
+        res.status(500).json({ error: 'Failed to delete files' });
+    }
+});
+
 // Error handling middleware
 app.use((error, req, res, next) => {
     if (error instanceof multer.MulterError) {

@@ -106,11 +106,16 @@ function setupEventListeners() {
         if (e.target === modal) closeModal();
     });
     
-    // Navigation
+    // Navigation - only handle in-page hash links
     document.querySelectorAll('.nav-link').forEach(link => {
         link.addEventListener('click', (e) => {
+            const href = (e.currentTarget && e.currentTarget.getAttribute('href')) || link.getAttribute('href') || '';
+            if (!href || typeof href !== 'string' || !href.startsWith('#')) {
+                // Allow normal navigation for non-hash links (e.g., admin.html)
+                return;
+            }
             e.preventDefault();
-            const section = e.target.getAttribute('href').substring(1);
+            const section = href.substring(1);
             // If navigating to profile but not logged in, go to login
             if (section === 'profile' && !isLoggedIn()) {
                 showSection('login');
@@ -148,7 +153,10 @@ function showSection(sectionId) {
     document.querySelectorAll('.nav-link').forEach(link => {
         link.classList.remove('active');
     });
-    document.querySelector(`[href="#${sectionId}"]`).classList.add('active');
+    const activeLink = document.querySelector(`[href="#${sectionId}"]`);
+    if (activeLink) {
+        activeLink.classList.add('active');
+    }
     
     // Load section-specific data
     if (sectionId === 'browse') {
@@ -907,9 +915,15 @@ function startTest() {
     fetch(`/api/mock-tests/${currentTest.id}`)
     .then(response => response.json())
     .then(testData => {
-        currentTest = testData;
-        currentTestAnswers = new Array(testData.questions.length).fill('');
-        testTimeRemaining = testData.duration_minutes * 60;
+        currentTest = testData || {};
+        const qs = Array.isArray(currentTest.questions) ? currentTest.questions : [];
+        currentTest.questions = qs;
+        if (!Array.isArray(currentTest.questions) || currentTest.questions.length === 0) {
+            showToast('This test has no questions yet', 'error');
+            return;
+        }
+        currentTestAnswers = new Array(currentTest.questions.length).fill('');
+        testTimeRemaining = (currentTest.duration_minutes || 0) * 60;
         currentQuestionIndex = 0;
         
         showTestTakingModal();

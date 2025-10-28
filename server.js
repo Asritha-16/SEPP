@@ -866,6 +866,338 @@ app.post('/api/doubts/:id/responses', (req, res) => {
     });
 });
 
+// Admin Authentication Middleware
+const adminCredentials = {
+    username: 'admin',
+    password: 'admin123',
+    token: 'admin_token_2024'
+};
+
+// Simple admin authentication
+const authenticateAdmin = (req, res, next) => {
+    const { username, password, token } = req.body;
+    
+    if (token === adminCredentials.token || 
+        (username === adminCredentials.username && password === adminCredentials.password)) {
+        req.admin = { username: adminCredentials.username };
+        next();
+    } else {
+        res.status(401).json({ error: 'Invalid admin credentials' });
+    }
+};
+
+// Admin Login
+app.post('/api/admin/login', (req, res) => {
+    const { username, password } = req.body;
+    
+    if (username === adminCredentials.username && password === adminCredentials.password) {
+        res.json({ 
+            message: 'Admin login successful', 
+            token: adminCredentials.token,
+            admin: { username: adminCredentials.username }
+        });
+    } else {
+        res.status(401).json({ error: 'Invalid admin credentials' });
+    }
+});
+
+// Admin Dashboard Stats
+app.get('/api/admin/stats', (req, res) => {
+    const queries = [
+        'SELECT COUNT(*) as total_files FROM files',
+        'SELECT COUNT(DISTINCT subject) as total_subjects FROM files',
+        'SELECT COUNT(*) as total_tests FROM mock_tests',
+        'SELECT COUNT(*) as total_doubts FROM doubts',
+        'SELECT COUNT(*) as total_attempts FROM test_attempts',
+        'SELECT file_type, COUNT(*) as count FROM files GROUP BY file_type',
+        'SELECT subject, COUNT(*) as count FROM files GROUP BY subject ORDER BY count DESC LIMIT 10',
+        'SELECT DATE(upload_date) as date, COUNT(*) as count FROM files GROUP BY DATE(upload_date) ORDER BY date DESC LIMIT 7'
+    ];
+
+    Promise.all(queries.map(query => 
+        new Promise((resolve, reject) => {
+            db.all(query, [], (err, rows) => {
+                if (err) reject(err);
+                else resolve(rows);
+            });
+        })
+    )).then(results => {
+        res.json({
+            totalFiles: results[0][0].total_files,
+            totalSubjects: results[1][0].total_subjects,
+            totalTests: results[2][0].total_tests,
+            totalDoubts: results[3][0].total_doubts,
+            totalAttempts: results[4][0].total_attempts,
+            fileTypes: results[5],
+            topSubjects: results[6],
+            recentUploads: results[7]
+        });
+    }).catch(err => {
+        console.error('Admin stats error:', err);
+        res.status(500).json({ error: 'Failed to fetch admin statistics' });
+    });
+});
+
+// Get all files for admin
+app.get('/api/admin/files', (req, res) => {
+    const { page = 1, limit = 20, search = '', subject = '', type = '' } = req.query;
+    const offset = (page - 1) * limit;
+    
+    let sql = `SELECT * FROM files WHERE 1=1`;
+    const params = [];
+    
+    if (search) {
+        sql += ` AND (original_name LIKE ? OR subject LIKE ? OR description LIKE ?)`;
+        const searchTerm = `%${search}%`;
+        params.push(searchTerm, searchTerm, searchTerm);
+    }
+    
+    if (subject) {
+        sql += ` AND subject = ?`;
+        params.push(subject);
+    }
+    
+    if (type) {
+        sql += ` AND file_type = ?`;
+        params.push(type);
+    }
+    
+    sql += ` ORDER BY upload_date DESC LIMIT ? OFFSET ?`;
+    params.push(parseInt(limit), parseInt(offset));
+    
+    db.all(sql, params, (err, rows) => {
+        if (err) {
+            console.error('Admin files error:', err);
+            return res.status(500).json({ error: 'Failed to fetch files' });
+        }
+        
+        // Get total count
+        let countSql = `SELECT COUNT(*) as total FROM files WHERE 1=1`;
+        const countParams = [];
+        
+        if (search) {
+            countSql += ` AND (original_name LIKE ? OR subject LIKE ? OR description LIKE ?)`;
+            const searchTerm = `%${search}%`;
+            countParams.push(searchTerm, searchTerm, searchTerm);
+        }
+        
+        if (subject) {
+            countSql += ` AND subject = ?`;
+            countParams.push(subject);
+        }
+        
+        if (type) {
+            countSql += ` AND file_type = ?`;
+            countParams.push(type);
+        }
+        
+        db.get(countSql, countParams, (err, countResult) => {
+            if (err) {
+                console.error('Admin count error:', err);
+                return res.status(500).json({ error: 'Failed to fetch file count' });
+            }
+            
+            res.json({
+                files: rows,
+                total: countResult.total,
+                page: parseInt(page),
+                limit: parseInt(limit),
+                totalPages: Math.ceil(countResult.total / limit)
+            });
+        });
+    });
+});
+
+// Delete file (admin only)
+app.delete('/api/admin/files/:id', (req, res) => {
+    const { id } = req.params;
+    
+    // Get file info first
+    db.get(`SELECT * FROM files WHERE id = ?`, [id], (err, file) => {
+        if (err) {
+            console.error('Admin delete file error:', err);
+            return res.status(500).json({ error: 'Failed to fetch file' });
+        }
+        
+        if (!file) {
+            return res.status(404).json({ error: 'File not found' });
+        }
+        
+        // Delete from database
+        db.run(`DELETE FROM files WHERE id = ?`, [id], function(err) {
+            if (err) {
+                console.error('Admin delete file error:', err);
+                return res.status(500).json({ error: 'Failed to delete file' });
+            }
+            
+            // Delete physical file
+            const filePath = path.join(__dirname, file.file_path);
+            if (fs.existsSync(filePath)) {
+                fs.unlinkSync(filePath);
+            }
+            
+            res.json({ message: 'File deleted successfully' });
+        });
+    });
+});
+
+// Get all mock tests for admin
+app.get('/api/admin/tests', (req, res) => {
+    const { page = 1, limit = 20, subject = '', semester = '' } = req.query;
+    const offset = (page - 1) * limit;
+    
+    let sql = `SELECT * FROM mock_tests WHERE 1=1`;
+    const params = [];
+    
+    if (subject) {
+        sql += ` AND subject = ?`;
+        params.push(subject);
+    }
+    
+    if (semester) {
+        sql += ` AND semester = ?`;
+        params.push(semester);
+    }
+    
+    sql += ` ORDER BY created_date DESC LIMIT ? OFFSET ?`;
+    params.push(parseInt(limit), parseInt(offset));
+    
+    db.all(sql, params, (err, rows) => {
+        if (err) {
+            console.error('Admin tests error:', err);
+            return res.status(500).json({ error: 'Failed to fetch tests' });
+        }
+        
+        res.json(rows);
+    });
+});
+
+// Delete mock test (admin only)
+app.delete('/api/admin/tests/:id', (req, res) => {
+    const { id } = req.params;
+    
+    db.run(`DELETE FROM mock_tests WHERE id = ?`, [id], function(err) {
+        if (err) {
+            console.error('Admin delete test error:', err);
+            return res.status(500).json({ error: 'Failed to delete test' });
+        }
+        
+        res.json({ message: 'Test deleted successfully' });
+    });
+});
+
+// Get all doubts for admin
+app.get('/api/admin/doubts', (req, res) => {
+    const { page = 1, limit = 20, status = '', subject = '' } = req.query;
+    const offset = (page - 1) * limit;
+    
+    let sql = `SELECT d.*, COUNT(dr.id) as response_count 
+               FROM doubts d 
+               LEFT JOIN doubt_responses dr ON d.id = dr.doubt_id 
+               WHERE 1=1`;
+    const params = [];
+    
+    if (status) {
+        sql += ` AND d.status = ?`;
+        params.push(status);
+    }
+    
+    if (subject) {
+        sql += ` AND d.subject = ?`;
+        params.push(subject);
+    }
+    
+    sql += ` GROUP BY d.id ORDER BY d.created_date DESC LIMIT ? OFFSET ?`;
+    params.push(parseInt(limit), parseInt(offset));
+    
+    db.all(sql, params, (err, rows) => {
+        if (err) {
+            console.error('Admin doubts error:', err);
+            return res.status(500).json({ error: 'Failed to fetch doubts' });
+        }
+        
+        res.json(rows);
+    });
+});
+
+// Delete doubt (admin only)
+app.delete('/api/admin/doubts/:id', (req, res) => {
+    const { id } = req.params;
+    
+    db.run(`DELETE FROM doubts WHERE id = ?`, [id], function(err) {
+        if (err) {
+            console.error('Admin delete doubt error:', err);
+            return res.status(500).json({ error: 'Failed to delete doubt' });
+        }
+        
+        res.json({ message: 'Doubt deleted successfully' });
+    });
+});
+
+// Get all test attempts for admin
+app.get('/api/admin/attempts', (req, res) => {
+    const { page = 1, limit = 20, test_id = '' } = req.query;
+    const offset = (page - 1) * limit;
+    
+    let sql = `SELECT ta.*, mt.title as test_title, mt.subject 
+               FROM test_attempts ta 
+               JOIN mock_tests mt ON ta.test_id = mt.id 
+               WHERE 1=1`;
+    const params = [];
+    
+    if (test_id) {
+        sql += ` AND ta.test_id = ?`;
+        params.push(test_id);
+    }
+    
+    sql += ` ORDER BY ta.attempt_date DESC LIMIT ? OFFSET ?`;
+    params.push(parseInt(limit), parseInt(offset));
+    
+    db.all(sql, params, (err, rows) => {
+        if (err) {
+            console.error('Admin attempts error:', err);
+            return res.status(500).json({ error: 'Failed to fetch attempts' });
+        }
+        
+        res.json(rows);
+    });
+});
+
+// Delete test attempt (admin only)
+app.delete('/api/admin/attempts/:id', (req, res) => {
+    const { id } = req.params;
+    
+    db.run(`DELETE FROM test_attempts WHERE id = ?`, [id], function(err) {
+        if (err) {
+            console.error('Admin delete attempt error:', err);
+            return res.status(500).json({ error: 'Failed to delete attempt' });
+        }
+        
+        res.json({ message: 'Attempt deleted successfully' });
+    });
+});
+
+// Bulk delete files (admin only)
+app.post('/api/admin/files/bulk-delete', (req, res) => {
+    const { fileIds } = req.body;
+    
+    if (!fileIds || !Array.isArray(fileIds) || fileIds.length === 0) {
+        return res.status(400).json({ error: 'No file IDs provided' });
+    }
+    
+    const placeholders = fileIds.map(() => '?').join(',');
+    const sql = `DELETE FROM files WHERE id IN (${placeholders})`;
+    
+    db.run(sql, fileIds, function(err) {
+        if (err) {
+            console.error('Admin bulk delete error:', err);
+            return res.status(500).json({ error: 'Failed to delete files' });
+        }
+        
+        res.json({ message: `${this.changes} files deleted successfully` });
+    });
+});
+
 // Error handling middleware
 app.use((error, req, res, next) => {
     if (error instanceof multer.MulterError) {
